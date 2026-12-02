@@ -6,8 +6,10 @@ from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.uploads import read_upload_limited
 from app.infrastructure.object_storage import ObjectStorageClient
 from app.modules.auth.models import User
+from app.modules.courses.access import can_view_course
 from app.modules.forum.models import ForumComment, ForumPost
 from app.modules.forum.repository import ForumRepository
 from app.modules.forum.schemas import (
@@ -61,11 +63,13 @@ class ForumService:
     )
     avatar_urls = self.repository.get_user_avatar_urls({post.author_id for post in posts})
     course_titles = self.repository.get_course_titles({post.course_id for post in posts if post.course_id})
+    summaries = self.repository.post_summaries([post.id for post in posts], current_user.id if current_user else None)
     from app.modules.forum.schemas import ForumPostPage
 
     return ForumPostPage(
       items=[
-        self._build_post_response(post, current_user, avatar_urls.get(post.author_id), course_titles.get(post.course_id or 0))
+        self._build_post_response(post, current_user, avatar_urls.get(post.author_id),
+          course_titles.get(post.course_id or 0), summaries[post.id])
         for post in posts
       ],
       total=total,
@@ -163,9 +167,14 @@ class ForumService:
 
   def _get_visible_post_or_404(self, post_id: int, current_user: User | None = None) -> ForumPost:
     post = self._get_post_or_404(post_id)
-    if not self._is_course_visible(post.course_id, current_user):
+    if not self._is_post_visible(post, current_user):
       raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="帖子不存在")
     return post
+
+  def _is_post_visible(self, post: ForumPost, current_user: User | None) -> bool:
+    return self._is_course_visible(post.course_id, current_user) and (
+      post.status == "active" or bool(current_user and current_user.role == "mentor")
+    )
 
   def _build_post_response(
     self,
@@ -173,9 +182,12 @@ class ForumService:
     current_user: User | None = None,
     author_avatar_url: str | None = None,
     course_title: str | None = None,
+    summary: tuple[int, int, bool] | None = None,
   ) -> ForumPostResponse:
     liked_by_me = False
-    if current_user:
+    if summary is not None:
+      liked_by_me = summary[2]
+    elif current_user:
       liked_by_me = self.repository.get_like(post.id, current_user.id) is not None
 
     return ForumPostResponse(
@@ -190,8 +202,8 @@ class ForumService:
       course_title=course_title,
       status=post.status,
       created_at=post.created_at,
-      like_count=self.repository.count_likes(post.id),
-      comment_count=self.repository.count_comments(post.id),
+      like_count=summary[0] if summary is not None else self.repository.count_likes(post.id),
+      comment_count=summary[1] if summary is not None else self.repository.count_comments(post.id),
       liked_by_me=liked_by_me,
     )
 
@@ -239,12 +251,8 @@ class ForumService:
           detail=f"不支持的附件类型：{content_type}",
         )
 
-      content = await upload.read()
-      if len(content) > settings.upload_max_size_bytes:
-        raise HTTPException(
-          status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-          detail=f"单个附件不能超过 {settings.upload_max_size_mb}MB",
-        )
+      content = await read_upload_limited(upload, settings.upload_max_size_bytes,
+        f"单个附件不能超过 {settings.upload_max_size_mb}MB")
       if not content:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附件文件不能为空")
 
@@ -289,17 +297,19 @@ class ForumService:
     if "/" in stored_name or "\\" in stored_name:
       raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附件路径无效")
     post = self.repository.find_post_by_attachment(stored_name)
-    if post and not self._is_course_visible(post.course_id, current_user):
+    if post is None or not self._is_post_visible(post, current_user):
       raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="附件不存在")
-    attachment = self._find_attachment_metadata(post, stored_name) if post else None
+    attachment = self._find_attachment_metadata(post, stored_name)
+    if attachment is None:
+      raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="附件不存在")
     object_key = (
       str(attachment.get("object_key"))
       if attachment and attachment.get("object_key")
       else f"{FORUM_ATTACHMENT_PREFIX}/{stored_name}"
     )
-    storage_provider = str(attachment.get("storage_provider")) if attachment else None
-    content_type = str(attachment.get("content_type")) if attachment else "application/octet-stream"
-    original_name = str(attachment.get("original_name")) if attachment else stored_name
+    storage_provider = str(attachment["storage_provider"]) if attachment.get("storage_provider") else None
+    content_type = str(attachment.get("content_type") or "application/octet-stream")
+    original_name = str(attachment.get("original_name") or stored_name)
     if storage_provider is None:
       legacy_path = LEGACY_FORUM_ATTACHMENT_DIR / stored_name
       if legacy_path.exists():
@@ -310,23 +320,14 @@ class ForumService:
     if course_id is None:
       return
     course = self.repository.get_course(course_id)
-    if course is None:
+    if not can_view_course(course, current_user):
       raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
-    if course.status == "published":
-      return
-    if current_user.role == "mentor" and course.teacher_id == current_user.id:
-      return
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
 
   def _is_course_visible(self, course_id: int | None, current_user: User | None) -> bool:
     if course_id is None:
       return True
     course = self.repository.get_course(course_id)
-    if course is None:
-      return False
-    if course.status == "published":
-      return True
-    return bool(current_user and current_user.role == "mentor" and course.teacher_id == current_user.id)
+    return can_view_course(course, current_user)
 
   def _find_attachment_metadata(self, post: ForumPost, stored_name: str) -> dict[str, str | int] | None:
     try:

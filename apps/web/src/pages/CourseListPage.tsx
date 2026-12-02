@@ -7,11 +7,11 @@ import {
   TeamOutlined,
   UserAddOutlined
 } from "@ant-design/icons";
-import { Button, Card, Col, Form, Input, Modal, Popconfirm, Row, Select, Space, Tag, Typography, message } from "antd";
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Alert, Button, Card, Col, Empty, Form, Input, Modal, Pagination, Popconfirm, Row, Select, Space, Spin, Tag, Typography, message } from "antd";
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { Course, deleteCourse, enrollCourse, leaveCourse, listCourses, updateCourse } from "../api/courses";
+import { Course, deleteCourse, enrollCourse, leaveCourse, pageCourses, updateCourse } from "../api/courses";
 import { PageHeader } from "../components/PageHeader";
 import { formatCourseStatus } from "../shared/utils/displayText";
 import { useCurrentUser } from "../shared/utils/useCurrentUser";
@@ -26,7 +26,15 @@ export function CourseListPage() {
   const navigate = useNavigate();
   const [form] = Form.useForm<CourseFormValues>();
   const [courses, setCourses] = useState<Course[]>([]);
-  const [keyword, setKeyword] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const keyword = (searchParams.get("q") ?? "").slice(0, 100);
+  const rawPage = Number(searchParams.get("page") ?? "1");
+  const page = Number.isInteger(rawPage) && rawPage >= 1 && rawPage <= 100000 ? rawPage : 1;
+  const [total, setTotal] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [pendingCourseId, setPendingCourseId] = useState<number | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -34,32 +42,33 @@ export function CourseListPage() {
   const isMentor = currentUser?.role === "mentor";
   const isStudent = currentUser?.role === "student";
 
-  async function refreshCourses() {
-    setIsLoading(true);
-    try {
-      setCourses(await listCourses());
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "课程加载失败");
-    } finally {
-      setIsLoading(false);
-    }
+  function refreshCourses() {
+    setRefreshVersion((value) => value + 1);
+  }
+
+  function changeSearch(nextPage: number, query = keyword) {
+    setSearchParams({ ...(query ? { q: query } : {}), ...(nextPage > 1 ? { page: String(nextPage) } : {}) });
   }
 
   useEffect(() => {
-    void refreshCourses();
-  }, []);
-
-  const filteredCourses = useMemo(() => {
-    const normalizedKeyword = keyword.trim().toLowerCase();
-    if (!normalizedKeyword) {
-      return courses;
-    }
-    return courses.filter((course) =>
-      [course.title, course.description, course.teacher_name].some((value) =>
-        value.toLowerCase().includes(normalizedKeyword),
-      ),
-    );
-  }, [courses, keyword]);
+    const controller = new AbortController();
+    setIsLoading(true);
+    setLoadError("");
+    setCourses([]);
+    void pageCourses(page, keyword, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setCourses(result.items);
+      setTotal(result.total);
+      if (result.page !== page) {
+        setSearchParams({ ...(keyword ? { q: keyword } : {}), page: String(result.page) }, { replace: true });
+      }
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "课程加载失败");
+    }).finally(() => {
+      if (!controller.signal.aborted) setIsLoading(false);
+    });
+    return () => controller.abort();
+  }, [page, keyword, currentUser?.id, currentUser?.role, refreshVersion, setSearchParams]);
 
   function openEditModal(course: Course) {
     setEditingCourse(course);
@@ -75,6 +84,7 @@ export function CourseListPage() {
     if (!editingCourse) {
       return;
     }
+    setIsSaving(true);
     try {
       await updateCourse(editingCourse.id, values);
       message.success("课程已更新");
@@ -82,6 +92,8 @@ export function CourseListPage() {
       await refreshCourses();
     } catch (error) {
       message.error(error instanceof Error ? error.message : "操作失败");
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -101,6 +113,7 @@ export function CourseListPage() {
       return;
     }
 
+    setPendingCourseId(course.id);
     try {
       if (course.joined_by_me) {
         await leaveCourse(course.id);
@@ -112,6 +125,8 @@ export function CourseListPage() {
       await refreshCourses();
     } catch (error) {
       message.error(error instanceof Error ? error.message : "选课操作失败");
+    } finally {
+      setPendingCourseId(null);
     }
   }
 
@@ -122,10 +137,15 @@ export function CourseListPage() {
         <Space wrap>
           <Input.Search
             allowClear
-            onChange={(event) => setKeyword(event.target.value)}
+            onChange={(event) => { if (!event.target.value) changeSearch(1, ""); }}
+            onSearch={(value) => changeSearch(1, value.trim().slice(0, 100))}
+            enterButton="搜索"
+            maxLength={100}
+            aria-label="搜索课程"
+            key={keyword}
             placeholder="搜索课程、教师或关键词"
-            style={{ width: 320 }}
-            value={keyword}
+            style={{ width: "min(320px, 100%)" }}
+            defaultValue={keyword}
           />
           {isMentor ? (
             <Button icon={<PlusOutlined />} onClick={() => navigate("/courses/new")} type="primary">
@@ -139,13 +159,18 @@ export function CourseListPage() {
           ) : null}
         </Space>
       </Card>
+      {loadError ? <Alert type="error" title="课程加载失败" description={loadError} showIcon
+        action={<Button onClick={refreshCourses}>重试</Button>} /> : null}
+      <Spin spinning={isLoading} tip="正在加载课程...">
+      <div aria-busy={isLoading} style={{ minHeight: 240 }}>
+      {!isLoading && !loadError && courses.length === 0 ? <Empty description={keyword ? "没有找到匹配的课程，试试其他关键词" : "暂时没有可浏览的课程"} /> : null}
       <Row className="section-row" gutter={[16, 16]}>
-        {filteredCourses.map((course) => (
+        {courses.map((course) => (
           <Col key={course.id} lg={8} md={12} xs={24}>
             <Card
               actions={[
                 isStudent ? (
-                  <Button icon={<UserAddOutlined />} key="enroll" onClick={() => void handleToggleEnrollment(course)} type="link">
+                  <Button icon={<UserAddOutlined />} key="enroll" loading={pendingCourseId === course.id} disabled={pendingCourseId !== null} onClick={() => void handleToggleEnrollment(course)} type="link">
                     {course.joined_by_me ? "退出课程" : "加入课程"}
                   </Button>
                 ) : null,
@@ -168,7 +193,7 @@ export function CourseListPage() {
                   </Popconfirm>
                 ) : null
               ].filter(Boolean)}
-              className="course-card"
+              className="course-card course-center-card"
               loading={isLoading}
             >
               <Space direction="vertical" size={12}>
@@ -184,7 +209,7 @@ export function CourseListPage() {
                   {course.joined_by_me ? <Tag color="blue">已加入</Tag> : null}
                   <Tag color="cyan">{course.enrollment_count} 人学习</Tag>
                 </Space>
-                <Typography.Text type="secondary">
+                <Typography.Text className="course-teacher" type="secondary">
                   <TeamOutlined /> {course.teacher_name}
                 </Typography.Text>
                 <Button onClick={() => navigate(`/courses/${course.id}`)} type="link">
@@ -195,9 +220,15 @@ export function CourseListPage() {
           </Col>
         ))}
       </Row>
+      </div>
+      </Spin>
+      {!loadError && total > 0 ? <Pagination current={page} pageSize={12} total={total} responsive showSizeChanger={false}
+        disabled={isLoading} onChange={(value) => changeSearch(value)} showTotal={(value) => `共 ${value} 门课程`}
+        style={{ marginTop: 24, marginBottom: 24, display: "flex", justifyContent: "center", flexWrap: "wrap" }} /> : null}
 
       <Modal
         className="course-edit-modal"
+        confirmLoading={isSaving}
         destroyOnHidden
         cancelText="取消"
         okText="保存修改"

@@ -2326,3 +2326,20 @@ textarea {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Course center keeps a steady desktop grid and avoids excessive blank space on phones. */
+.course-center-card .course-teacher.ant-typography-secondary {
+  min-height: 0;
+}
+
+@media (max-width: 760px) {
+  .course-center-card .ant-card-body {
+    min-height: 0;
+    padding: 20px;
+  }
+
+  .course-center-card h4.ant-typography,
+  .course-center-card .ant-typography-secondary {
+    min-height: 0;
+  }
+}

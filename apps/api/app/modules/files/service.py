@@ -5,9 +5,11 @@ from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.uploads import read_upload_limited
 from app.infrastructure.object_storage import ObjectStorageClient
 from app.modules.assistant.knowledge_ingestion import KnowledgeIngestionService
 from app.modules.auth.models import User
+from app.modules.courses.access import can_view_course
 from app.modules.courses.repository import CourseRepository
 from app.modules.files.models import FileAsset
 from app.modules.files.repository import FileRepository
@@ -51,12 +53,10 @@ class FileService:
     suffix = Path(original_name).suffix
     stored_name = f"{uuid4().hex}{suffix}"
 
-    content = await upload.read()
-    if len(content) > settings.upload_max_size_bytes:
-      raise HTTPException(
-        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-        detail=f"文件不能超过 {settings.upload_max_size_mb}MB",
-      )
+    content = await read_upload_limited(upload, settings.upload_max_size_bytes,
+      f"文件不能超过 {settings.upload_max_size_mb}MB")
+    if not content:
+      raise HTTPException(status_code=400, detail="文件不能为空")
 
     stored_object = self.storage.put_object(stored_name, content, content_type)
 
@@ -133,11 +133,7 @@ class FileService:
     if file_asset.course_id is None:
       return True
     course = self.course_repository.get_course(file_asset.course_id)
-    if course is None:
-      return False
-    if course.status == "published":
-      return True
-    return bool(current_user and current_user.role == "mentor" and course.teacher_id == current_user.id)
+    return can_view_course(course, current_user)
 
   def _to_response(self, file_asset: FileAsset) -> FileAssetResponse:
     return FileAssetResponse(

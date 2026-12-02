@@ -31,6 +31,13 @@ export function listCourses() {
   return request<Course[]>("/courses");
 }
 
+export type CoursePage = { items: Course[]; total: number; page: number; page_size: number };
+
+export function pageCourses(page: number, keyword: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ page: String(page), page_size: "12", keyword });
+  return request<CoursePage>(`/courses/page?${params}`, { signal });
+}
+
 export function getCourse(courseId: number) {
   return request<Course>(`/courses/${courseId}`);
 }

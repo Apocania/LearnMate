@@ -4,6 +4,7 @@ from uuid import uuid4
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.core.uploads import read_upload_limited
 from app.infrastructure.object_storage import ObjectStorageClient
 from app.modules.auth.models import User
 
@@ -29,9 +30,7 @@ class UserService:
     if suffix is None:
       raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="头像仅支持 JPG、PNG、WebP 或 GIF")
 
-    content = await upload.read()
-    if len(content) > MAX_AVATAR_SIZE_BYTES:
-      raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="头像不能超过 3MB")
+    content = await read_upload_limited(upload, MAX_AVATAR_SIZE_BYTES, "头像不能超过 3MB")
     if not content:
       raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="头像文件不能为空")
 

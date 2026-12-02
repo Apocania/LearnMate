@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+import json
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import User
@@ -56,15 +57,37 @@ class ForumRepository:
       statement = statement.where(ForumPost.status == status)
     normalized_keyword = (keyword or "").strip()
     if normalized_keyword:
-      like_pattern = f"%{normalized_keyword}%"
-      statement = statement.where(ForumPost.title.ilike(like_pattern) | ForumPost.content.ilike(like_pattern))
+      statement = statement.where(ForumPost.title.icontains(normalized_keyword, autoescape=True)
+        | ForumPost.content.icontains(normalized_keyword, autoescape=True))
     return statement
+
+  def post_summaries(self, post_ids: list[int], user_id: int | None) -> dict[int, tuple[int, int, bool]]:
+    if not post_ids:
+      return {}
+    likes = self.db.execute(select(ForumLike.post_id, func.count(),
+      func.max(case((ForumLike.user_id == user_id, 1), else_=0)))
+      .where(ForumLike.post_id.in_(post_ids)).group_by(ForumLike.post_id))
+    like_counts = {post_id: (count, bool(liked)) for post_id, count, liked in likes}
+    comment_counts = dict(self.db.execute(select(ForumComment.post_id, func.count())
+      .where(ForumComment.post_id.in_(post_ids)).group_by(ForumComment.post_id)).all())
+    return {post_id: (like_counts.get(post_id, (0, False))[0], comment_counts.get(post_id, 0),
+      like_counts.get(post_id, (0, False))[1]) for post_id in post_ids}
 
   def get_post(self, post_id: int) -> ForumPost | None:
     return self.db.get(ForumPost, post_id)
 
   def find_post_by_attachment(self, stored_name: str) -> ForumPost | None:
-    return self.db.scalar(select(ForumPost).where(ForumPost.attachments.contains(stored_name)))
+    candidates = self.db.scalars(select(ForumPost).where(ForumPost.attachments.contains(stored_name)))
+    for post in candidates:
+      try:
+        attachments = json.loads(post.attachments or "[]")
+      except json.JSONDecodeError:
+        continue
+      if isinstance(attachments, list) and any(
+        isinstance(item, dict) and item.get("stored_name") == stored_name for item in attachments
+      ):
+        return post
+    return None
 
   def get_comment(self, comment_id: int) -> ForumComment | None:
     return self.db.get(ForumComment, comment_id)
@@ -143,12 +166,15 @@ class ForumRepository:
   def delete_post_related(self, post_id: int) -> None:
     self.db.execute(delete(ForumLike).where(ForumLike.post_id == post_id))
     self.db.execute(delete(ForumComment).where(ForumComment.post_id == post_id))
-    self.db.commit()
 
   def delete_post(self, post: ForumPost) -> None:
-    self.delete_post_related(post.id)
-    self.db.delete(post)
-    self.db.commit()
+    try:
+      self.delete_post_related(post.id)
+      self.db.delete(post)
+      self.db.commit()
+    except Exception:
+      self.db.rollback()
+      raise
 
   def update_post_status(self, post: ForumPost, next_status: str, reviewer_id: int) -> ForumPost:
     post.status = next_status

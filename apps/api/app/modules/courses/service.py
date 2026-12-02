@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.auth.models import User
 from app.modules.courses.models import Course, CourseChapter
+from app.modules.courses.access import can_view_course
 from app.modules.courses.repository import CourseRepository
 from app.modules.courses.schemas import (
   CourseChapterCreate,
@@ -11,6 +12,7 @@ from app.modules.courses.schemas import (
   CourseCreate,
   CourseEnrollmentResponse,
   CourseResponse,
+  CoursePage,
   CourseUpdate,
 )
 from app.modules.learning_records.service import LearningRecordService
@@ -24,7 +26,18 @@ class CourseService:
     include_drafts = current_user is not None and current_user.role == "mentor"
     current_user_id = current_user.id if current_user else None
     courses = self.repository.list_courses(current_user_id=current_user_id, include_drafts=include_drafts)
-    return [self._build_course_response(course, current_user) for course in courses]
+    return self._build_course_list(courses, current_user)
+
+  def _build_course_list(self, courses: list[Course], current_user: User | None) -> list[CourseResponse]:
+    student_id = current_user.id if current_user and current_user.role == "student" else None
+    summaries = self.repository.enrollment_summaries([course.id for course in courses], student_id)
+    return [self._build_course_response(course, current_user, summaries.get(course.id, (0, False)))
+      for course in courses]
+
+  def page_courses(self, current_user: User | None, keyword: str, page: int, page_size: int) -> CoursePage:
+    courses, total, page = self.repository.page_courses(current_user.id if current_user else None,
+      bool(current_user and current_user.role == "mentor"), keyword.strip(), page, page_size)
+    return CoursePage(items=self._build_course_list(courses, current_user), total=total, page=page, page_size=page_size)
 
   def get_course(self, course_id: int, current_user: User | None = None) -> CourseResponse:
     course = self._get_course_or_404(course_id)
@@ -166,11 +179,8 @@ class CourseService:
     return course
 
   def _ensure_course_visible(self, course: Course, current_user: User | None = None) -> None:
-    if course.status == "published":
-      return
-    if current_user and current_user.role == "mentor" and course.teacher_id == current_user.id:
-      return
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
+    if not can_view_course(course, current_user):
+      raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
 
   def _get_chapter_or_404(self, chapter_id: int, course_id: int) -> CourseChapter:
     chapter = self.repository.get_chapter(chapter_id)
@@ -178,9 +188,12 @@ class CourseService:
       raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="章节不存在")
     return chapter
 
-  def _build_course_response(self, course: Course, current_user: User | None = None) -> CourseResponse:
+  def _build_course_response(self, course: Course, current_user: User | None = None,
+                             summary: tuple[int, bool] | None = None) -> CourseResponse:
     joined_by_me = False
-    if current_user and current_user.role == "student":
+    if summary is not None:
+      joined_by_me = summary[1]
+    elif current_user and current_user.role == "student":
       joined_by_me = self.repository.get_enrollment(course.id, current_user.id) is not None
 
     return CourseResponse(
@@ -190,7 +203,7 @@ class CourseService:
       teacher_id=course.teacher_id,
       teacher_name=course.teacher_name,
       status=course.status,
-      enrollment_count=self.repository.count_enrollments(course.id),
+      enrollment_count=summary[0] if summary is not None else self.repository.count_enrollments(course.id),
       joined_by_me=joined_by_me,
     )
 

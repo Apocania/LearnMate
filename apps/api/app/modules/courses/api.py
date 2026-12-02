@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -11,6 +11,7 @@ from app.modules.courses.schemas import (
   CourseCreate,
   CourseEnrollmentResponse,
   CourseResponse,
+  CoursePage,
   CourseUpdate,
 )
 from app.modules.courses.service import CourseService
@@ -33,6 +34,17 @@ def create_course(
   current_user: User = Depends(get_current_user),
 ) -> CourseResponse:
   return CourseService(db).create_course(payload, current_user)
+
+
+@router.get("/page", response_model=CoursePage)
+def page_courses(
+  keyword: str = Query(default="", max_length=100),
+  page: int = Query(default=1, ge=1, le=100000),
+  page_size: int = Query(default=12, ge=1, le=50),
+  db: Session = Depends(get_db),
+  current_user: User | None = Depends(get_optional_current_user),
+) -> CoursePage:
+  return CourseService(db).page_courses(current_user, keyword, page, page_size)
 
 
 @router.get("/{course_id}", response_model=CourseResponse)

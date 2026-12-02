@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.courses.models import Course, CourseChapter, CourseEnrollment
@@ -16,6 +16,29 @@ class CourseRepository:
       statement = statement.where((Course.status == "published") | (Course.teacher_id == current_user_id))
     statement = statement.order_by(Course.id.desc())
     return list(self.db.scalars(statement).all())
+
+  def enrollment_summaries(self, course_ids: list[int], student_id: int | None) -> dict[int, tuple[int, bool]]:
+    if not course_ids:
+      return {}
+    joined = func.max(case((CourseEnrollment.student_id == student_id, 1), else_=0))
+    rows = self.db.execute(select(CourseEnrollment.course_id, func.count(), joined)
+      .where(CourseEnrollment.course_id.in_(course_ids)).group_by(CourseEnrollment.course_id))
+    return {course_id: (count, bool(enrolled)) for course_id, count, enrolled in rows}
+
+  def page_courses(self, current_user_id: int | None, include_drafts: bool, keyword: str,
+                   page: int, page_size: int) -> tuple[list[Course], int, int]:
+    visibility = Course.status == "published"
+    if include_drafts and current_user_id is not None:
+      visibility = or_(visibility, Course.teacher_id == current_user_id)
+    conditions = [visibility]
+    if keyword:
+      conditions.append(or_(*(column.icontains(keyword, autoescape=True)
+        for column in (Course.title, Course.description, Course.teacher_name))))
+    total = self.db.scalar(select(func.count()).select_from(Course).where(*conditions)) or 0
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    rows = self.db.scalars(select(Course).where(*conditions).order_by(Course.id.desc())
+      .offset((page - 1) * page_size).limit(page_size)).all()
+    return list(rows), total, page
 
   def get_course(self, course_id: int) -> Course | None:
     return self.db.get(Course, course_id)
