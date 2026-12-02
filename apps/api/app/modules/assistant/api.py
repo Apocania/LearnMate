@@ -1,4 +1,5 @@
 import json
+import logging
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -17,6 +18,7 @@ from app.modules.auth.dependencies import get_current_user, require_roles
 from app.modules.auth.models import User
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.post("/messages", response_model=AssistantMessageResponse)
@@ -41,19 +43,24 @@ def stream_message(
   require_roles(current_user, {"student", "mentor"})
   service = AssistantChatService(db)
 
+  stream = (
+    service.stream_answer(payload.content, current_user, payload.course_id, payload.session_id, payload.mode)
+    if payload.mode == "plan"
+    else service.stream_answer(payload.content, current_user, payload.course_id, payload.session_id)
+  )
+
   def event_stream():
     try:
-      stream = (
-        service.stream_answer(payload.content, current_user, payload.course_id, payload.session_id, payload.mode)
-        if payload.mode == "plan"
-        else service.stream_answer(payload.content, current_user, payload.course_id, payload.session_id)
-      )
       for event in stream:
         yield f"{json.dumps(event, ensure_ascii=False)}\n"
-    except Exception as exc:
-      yield f"{json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n"
+    except Exception:
+      logger.exception("Assistant stream failed")
+      yield f"{json.dumps({'type': 'error', 'message': '回答中断，请稍后重试。'}, ensure_ascii=False)}\n"
 
-  return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+  return StreamingResponse(
+    event_stream(), media_type="application/x-ndjson",
+    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+  )
 
 
 @router.get("/messages/recent", response_model=list[AssistantHistoryMessage])

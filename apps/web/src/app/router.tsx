@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter } from "react-router-dom";
+import { RouteErrorPage, NotFoundPage } from "../components/RouteErrorPage";
 import { AppLayout } from "../components/AppLayout";
 
 const AssistantPage = lazy(() => import("../pages/AssistantPage").then((module) => ({ default: module.AssistantPage })));
@@ -21,12 +22,15 @@ function lazyPage(element: React.ReactNode) {
 export const router = createBrowserRouter([
   {
     path: "/login",
+    errorElement: <RouteErrorPage />,
     element: lazyPage(<LoginPage />)
   },
   {
     path: "/",
+    errorElement: <RouteErrorPage />,
     element: <AppLayout />,
     children: [
+      { path: "*", element: <NotFoundPage /> },
       { index: true, element: lazyPage(<DashboardPage />) },
       { path: "courses", element: lazyPage(<CourseListPage />) },
       { path: "courses/new", element: lazyPage(<CourseCreatePage />) },

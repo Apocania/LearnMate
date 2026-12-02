@@ -1,10 +1,13 @@
 import json
+import logging
 import time
 from socket import timeout as SocketTimeout
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 RETRYABLE_HTTP_STATUS = {408, 429, 500, 502, 503, 504}
 RETRY_DELAYS_SECONDS = (0.5, 1.2)
@@ -21,9 +24,16 @@ class LLMClient:
 
   def stream_chat(self, prompt: str):
     if settings.llm_api_key and settings.llm_base_url and settings.llm_model:
+      started = False
       try:
-        yield from self._stream_openai_compatible(prompt)
+        for chunk in self._stream_openai_compatible(prompt):
+          if chunk:
+            started = True
+            yield chunk
       except RuntimeError as exc:
+        if started:
+          logger.warning("Model stream interrupted after output (%s)", type(exc).__name__)
+          raise RuntimeError("回答中断，请稍后重试。") from None
         yield from self._chunk_text(self._build_fallback_answer(prompt, exc))
       return
 
@@ -69,8 +79,10 @@ class LLMClient:
 
   def _stream_with_retry(self, payload: dict):
     last_error: RuntimeError | None = None
+    started = False
     for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
       request = self._build_request(payload)
+      finished = False
       try:
         with urlopen(request, timeout=60) as response:
           for raw_line in response:
@@ -79,6 +91,7 @@ class LLMClient:
               continue
             data = line.removeprefix("data:").strip()
             if data == "[DONE]":
+              finished = True
               break
             try:
               event = json.loads(data)
@@ -88,19 +101,26 @@ class LLMClient:
               if not choices:
                 continue
               content = choices[0].get("delta", {}).get("content", "") or ""
+              if not isinstance(content, str):
+                raise TypeError("Stream content must be text")
+              if choices[0].get("finish_reason") is not None:
+                finished = True
             except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
               raise RuntimeError("大模型流式响应格式异常") from exc
             if content:
+              started = True
               yield content
+          if not finished:
+            raise RuntimeError("大模型流式响应提前结束")
           return
       except HTTPError as exc:
         error = RuntimeError(self._format_http_error(exc))
-        if exc.code not in RETRYABLE_HTTP_STATUS or attempt >= len(RETRY_DELAYS_SECONDS):
+        if started or exc.code not in RETRYABLE_HTTP_STATUS or attempt >= len(RETRY_DELAYS_SECONDS):
           raise error from exc
         last_error = error
       except (URLError, TimeoutError, SocketTimeout) as exc:
         error = RuntimeError(f"大模型服务暂时不可用：网络连接失败或超时（{exc.reason if isinstance(exc, URLError) else exc}）")
-        if attempt >= len(RETRY_DELAYS_SECONDS):
+        if started or attempt >= len(RETRY_DELAYS_SECONDS):
           raise error from exc
         last_error = error
       time.sleep(RETRY_DELAYS_SECONDS[attempt])
@@ -170,6 +190,7 @@ class LLMClient:
   def _chat_local(self, prompt: str) -> str:
     if "课程资料：" not in prompt:
       return (
+        "当前使用本地学习建议，未调用外部模型。\n\n"
         "我还没有检索到可引用的课程资料，因此只能给出通用学习建议：请先明确问题中的核心概念、"
         "列出已知条件，再对照课件或教材逐步验证。上传课件或选择课程后，我可以结合资料回答得更具体。"
       )
@@ -179,17 +200,15 @@ class LLMClient:
     excerpts = [line.strip() for line in context.splitlines() if line.strip() and not line.startswith("[")]
     selected = "；".join(excerpts[:3]) or "当前资料片段较短，建议结合课程原文继续核对。"
     return (
+      "当前使用本地资料摘要，未由外部模型生成。\n\n"
       f"根据已检索到的课程资料，关于“{question}”可以这样理解：{selected}。"
       "你可以先抓住这些关键词复述一遍，再回到课程资料中查看对应段落；如果还不清楚，继续追问具体概念或例题。"
     )
 
   def _build_fallback_answer(self, prompt: str, error: RuntimeError) -> str:
-    local_answer = self._chat_local(prompt)
-    return (
-      "模型服务刚刚有点忙，我先根据已经检索到的课程资料陪你继续学。\n\n"
-      f"{local_answer}\n\n"
-      f"> 小提示：如果你连续看到这句话，可能是模型平台临时繁忙。错误信息：{error}"
-    )
+    # Provider error bodies may contain credentials or request data: do not echo them.
+    logger.warning("Model request failed; using local fallback (%s)", type(error).__name__)
+    return "外部模型暂时无法完成回答，以下内容由本地规则整理。\n\n" + self._chat_local(prompt)
 
   def _chunk_text(self, text: str, size: int = 12):
     buffer = ""

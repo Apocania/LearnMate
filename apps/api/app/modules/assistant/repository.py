@@ -2,12 +2,15 @@ import json
 import hashlib
 import re
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func as sql_func
 
 from app.modules.assistant.models import AssistantMessage, AssistantSession, KnowledgeChunk
 from app.modules.assistant.schemas import AssistantCitation
+from app.modules.auth.models import User
+from app.modules.courses.access import visible_course_condition
+from app.modules.courses.models import Course
 
 EMBEDDING_DIMENSION = 64
 
@@ -43,6 +46,20 @@ class AssistantRepository:
     course_id: int | None = None,
     citations: list[AssistantCitation] | None = None,
   ) -> AssistantMessage:
+    message = self.add_message(user_id, role, content, session_id, course_id, citations)
+    self.db.commit()
+    self.db.refresh(message)
+    return message
+
+  def add_message(
+    self,
+    user_id: int,
+    role: str,
+    content: str,
+    session_id: int | None = None,
+    course_id: int | None = None,
+    citations: list[AssistantCitation] | None = None,
+  ) -> AssistantMessage:
     message = AssistantMessage(
       session_id=session_id,
       user_id=user_id,
@@ -57,26 +74,35 @@ class AssistantRepository:
       if session is not None:
         session.updated_at = sql_func.now()
         self.db.add(session)
-    self.db.commit()
-    self.db.refresh(message)
+    self.db.flush()
     return message
 
-  def list_recent_messages(self, user_id: int, session_id: int, limit: int = 8) -> list[AssistantMessage]:
+  def list_recent_messages(
+    self, user_id: int, session_id: int, limit: int = 8, course_id: int | None = None,
+  ) -> list[AssistantMessage]:
     messages = list(
       self.db.scalars(
         select(AssistantMessage)
-        .where(AssistantMessage.user_id == user_id, AssistantMessage.session_id == session_id)
+        .where(
+          AssistantMessage.user_id == user_id,
+          AssistantMessage.session_id == session_id,
+          AssistantMessage.course_id == course_id,
+        )
         .order_by(AssistantMessage.id.desc())
         .limit(limit)
       ).all()
     )
     return list(reversed(messages))
 
-  def list_latest_messages(self, user_id: int, limit: int = 8) -> list[AssistantMessage]:
+  def list_latest_messages(self, current_user: User, limit: int = 8) -> list[AssistantMessage]:
     messages = list(
       self.db.scalars(
         select(AssistantMessage)
-        .where(AssistantMessage.user_id == user_id)
+        .outerjoin(Course, Course.id == AssistantMessage.course_id)
+        .where(
+          AssistantMessage.user_id == current_user.id,
+          or_(AssistantMessage.course_id.is_(None), visible_course_condition(current_user)),
+        )
         .order_by(AssistantMessage.created_at.desc(), AssistantMessage.id.desc())
         .limit(limit)
       ).all()

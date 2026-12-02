@@ -1,3 +1,4 @@
+import { apiErrorMessage, buildRequestHeaders } from "./httpUtils";
 import { clearStoredSession } from "../shared/utils/currentUser";
 
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim() || "/api";
@@ -25,21 +26,21 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem("learnmate_access_token");
   const isFormData = init?.body instanceof FormData;
   const response = await fetch(`${API_BASE_URL}${path}`, {
-    headers: {
-      ...(isFormData ? {} : { "Content-Type": "application/json" }),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init?.headers
-    },
-    ...init
+    ...init,
+    headers: buildRequestHeaders(token, init?.headers, isFormData)
   });
 
   if (!response.ok) {
-    let message = `Request failed: ${response.status}`;
+    let message = apiErrorMessage(undefined, response.status);
     try {
       const body = await response.json();
-      message = body.detail ?? message;
+      message = apiErrorMessage(body.detail, response.status);
     } catch {
       // Keep the default message when the response is not JSON.
+    }
+    const requestId = response.headers.get("X-Request-ID");
+    if (response.status >= 500 && requestId && /^[a-f0-9]{32}$/.test(requestId)) {
+      message += `（问题编号：${requestId}）`;
     }
     if (response.status === 401) {
       clearStoredSession();

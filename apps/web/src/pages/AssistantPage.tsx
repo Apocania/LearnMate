@@ -33,6 +33,7 @@ export function AssistantPage() {
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [isCreatingSession, setIsCreatingSession] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const assistantStatus = useMemo(() => (isSending ? "正在生成..." : "在线"), [isSending]);
 
@@ -48,13 +49,19 @@ export function AssistantPage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    setSessionId(null);
+    setChatMessages([]);
+    setIsLoadingHistory(true);
     async function refreshHistory() {
       if (!currentUser) {
-        setChatMessages([]);
+        setIsLoadingHistory(false);
         return;
       }
       try {
-        const session = await getCurrentAssistantSession({ course_id: selectedCourseId });
+        const session = await getCurrentAssistantSession({ course_id: selectedCourseId }, controller.signal);
+        if (cancelled) return;
         setSessionId(session.id);
         setChatMessages(
           session.messages.map((item) => ({
@@ -65,11 +72,19 @@ export function AssistantPage() {
             citations: item.citations
           }))
         );
-      } catch {
-        setChatMessages([]);
+      } catch (error) {
+        if (!cancelled) {
+          message.error(error instanceof Error ? error.message : "加载对话失败，请重新选择课程或新建对话");
+        }
+      } finally {
+        if (!cancelled) setIsLoadingHistory(false);
       }
     }
     void refreshHistory();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [currentUser?.id, selectedCourseId]);
 
   useEffect(() => {
@@ -81,7 +96,7 @@ export function AssistantPage() {
 
   async function handleSend() {
     const content = input.trim();
-    if (!content || !currentUser) {
+    if (!content || !currentUser || isSending || isCreatingSession || isLoadingHistory) {
       return;
     }
 
@@ -129,7 +144,7 @@ export function AssistantPage() {
   }
 
   async function handleStartNewSession() {
-    if (!currentUser) {
+    if (!currentUser || isSending || isCreatingSession || isLoadingHistory) {
       return;
     }
     setIsCreatingSession(true);
@@ -187,9 +202,13 @@ export function AssistantPage() {
           <Select
             allowClear
             className="chat-course-select"
+            disabled={isSending || isCreatingSession}
             onChange={(value) => {
+              if ((value ?? null) === selectedCourseId) return;
               setSelectedCourseId(value ?? null);
               setSessionId(null);
+              setChatMessages([]);
+              setIsLoadingHistory(true);
             }}
             options={courses.map((course) => ({ label: course.title, value: course.id }))}
             placeholder="选择课程资料"
@@ -206,19 +225,19 @@ export function AssistantPage() {
                   ? "围绕所选课程生成学习路径、今日任务和复习建议。"
                   : selectedCourseId
                     ? "优先检索所选课程的课件资料，并在回答下方显示引用。"
-                    : "未选择课程时，会在全局资料中检索可用内容。"}
+                    : "未选择课程时提供通用答疑；选择课程后可检索该课程资料。"}
               </Typography.Text>
             </Space>
             <span className={isSending ? "presence typing" : "presence"}>{assistantStatus}</span>
             <Popconfirm
               cancelText="取消"
-              disabled={!currentUser || isSending}
+              disabled={!currentUser || isSending || isCreatingSession || isLoadingHistory}
               okText="开始"
               onConfirm={() => void handleStartNewSession()}
               title="清空当前窗口并开始新一轮对话？"
             >
               <Button
-                disabled={!currentUser || isSending}
+                disabled={!currentUser || isSending || isCreatingSession || isLoadingHistory}
                 icon={chatMessages.length ? <DeleteOutlined /> : <PlusOutlined />}
                 loading={isCreatingSession}
               >
@@ -300,7 +319,7 @@ export function AssistantPage() {
 
           <div className="chat-composer">
             <Input.TextArea
-              disabled={!currentUser || isSending}
+              disabled={!currentUser || isSending || isCreatingSession || isLoadingHistory}
               autoSize={{ minRows: 1, maxRows: 5 }}
               onChange={(event) => setInput(event.target.value)}
               onPressEnter={(event) => {
@@ -315,7 +334,7 @@ export function AssistantPage() {
             <Button
               aria-label="发送消息"
               className="chat-send-button"
-              disabled={!currentUser || !input.trim()}
+              disabled={!currentUser || !input.trim() || isSending || isCreatingSession || isLoadingHistory}
               icon={<SendOutlined />}
               loading={isSending}
               onClick={() => void handleSend()}

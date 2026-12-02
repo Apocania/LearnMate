@@ -1,11 +1,20 @@
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
 
 
 class AssistantMessageRequest(BaseModel):
-  content: str
+  content: str = Field(min_length=1, max_length=8000)
+
+  @field_validator("content")
+  @classmethod
+  def reject_blank(cls, value: str) -> str:
+    if not value.strip():
+      raise ValueError("请输入问题内容")
+    return value
   course_id: int | None = None
   session_id: int | None = None
-  mode: str = "qa"
+  mode: Literal["qa", "plan"] = "qa"
 
 
 class AssistantCitation(BaseModel):
@@ -38,4 +47,4 @@ class AssistantSessionResponse(BaseModel):
 
 class AssistantSessionCreateRequest(BaseModel):
   course_id: int | None = None
-  title: str = "新的伴学对话"
+  title: str = Field(default="新的伴学对话", min_length=1, max_length=120)

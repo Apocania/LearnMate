@@ -40,18 +40,25 @@ export function AppLayout() {
       return;
     }
 
+    let active = true;
     async function refreshUnreadCount() {
+      if (document.hidden) return;
       try {
         const result = await getUnreadMessageCount();
-        setUnreadCount(result.unread_count);
+        if (active) setUnreadCount(result.unread_count);
       } catch {
-        setUnreadCount(0);
+        if (active) setUnreadCount(0);
       }
     }
 
     void refreshUnreadCount();
     const intervalId = window.setInterval(refreshUnreadCount, 30000);
-    return () => window.clearInterval(intervalId);
+    document.addEventListener("visibilitychange", refreshUnreadCount);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", refreshUnreadCount);
+    };
   }, [currentUser?.id, location.pathname]);
 
   function handleLogout() {
