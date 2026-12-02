@@ -30,7 +30,7 @@ import {
   message
 } from "antd";
 import type { UploadProps } from "antd";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import {
@@ -48,7 +48,7 @@ import {
   updateCourseChapter
 } from "../api/courses";
 import { FileAsset, getFileDownloadUrl, listFiles, uploadFile } from "../api/files";
-import { updateCourseProgress } from "../api/learningRecords";
+import { useCourseProgress } from "../shared/hooks/useCourseProgress";
 import { PageHeader } from "../components/PageHeader";
 import { formatCourseStatus } from "../shared/utils/displayText";
 import { useCurrentUser } from "../shared/utils/useCurrentUser";
@@ -73,16 +73,18 @@ export function CourseDetailPage() {
   const [uploadingChapterId, setUploadingChapterId] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-  const pendingStudySecondsRef = useRef(0);
-  const lastTickRef = useRef(Date.now());
-  const maxProgressRef = useRef(0);
+  const loadVersionRef = useRef(0);
   const isStudent = currentUser?.role === "student";
   const isCourseOwner = currentUser?.role === "mentor" && currentUser.id === course?.teacher_id;
   const commonFiles = useMemo(() => files.filter((file) => file.chapter_id == null), [files]);
 
   const numericCourseId = useMemo(() => Number(courseId), [courseId]);
 
+  const progressState = useCourseProgress(numericCourseId, currentUser?.id,
+    Boolean(isStudent && course?.id === numericCourseId && course.joined_by_me));
+
   async function refreshCourseBundle() {
+    const loadVersion = ++loadVersionRef.current;
     if (!Number.isInteger(numericCourseId) || numericCourseId <= 0) {
       message.error("课程地址无效");
       navigate("/courses");
@@ -96,93 +98,30 @@ export function CourseDetailPage() {
         listCourseChapters(numericCourseId),
         listFiles({ course_id: numericCourseId })
       ]);
+      const nextEnrollments = currentUser?.role === "mentor" && currentUser.id === nextCourse.teacher_id
+        ? await listCourseEnrollments(numericCourseId) : [];
+      if (loadVersion !== loadVersionRef.current) return;
       setCourse(nextCourse);
       setChapters(nextChapters);
       setFiles(nextFiles);
-      if (currentUser?.role === "mentor" && currentUser.id === nextCourse.teacher_id) {
-        setEnrollments(await listCourseEnrollments(numericCourseId));
-      } else {
-        setEnrollments([]);
-      }
+      setEnrollments(nextEnrollments);
     } catch (error) {
+      if (loadVersion !== loadVersionRef.current) return;
       message.error(error instanceof Error ? error.message : "课程加载失败");
       navigate("/courses");
     } finally {
-      setIsLoading(false);
+      if (loadVersion === loadVersionRef.current) setIsLoading(false);
     }
   }
 
   useEffect(() => {
+    setCourse(null);
+    setChapters([]);
+    setFiles([]);
+    setEnrollments([]);
     void refreshCourseBundle();
-  }, [numericCourseId]);
-
-  const calculateScrollProgress = useCallback(() => {
-    const scrollTop = window.scrollY || document.documentElement.scrollTop;
-    const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-    const documentHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
-    return Math.min(100, Math.max(0, Math.round(((scrollTop + viewportHeight) / documentHeight) * 100)));
-  }, []);
-
-  const flushCourseProgress = useCallback(async () => {
-    if (!isStudent || !course?.joined_by_me || !Number.isInteger(numericCourseId)) {
-      pendingStudySecondsRef.current = 0;
-      return;
-    }
-
-    const studySecondsDelta = pendingStudySecondsRef.current;
-    const progressPercent = Math.max(maxProgressRef.current, calculateScrollProgress());
-    if (studySecondsDelta <= 0 && progressPercent <= 0) {
-      return;
-    }
-
-    pendingStudySecondsRef.current = 0;
-    maxProgressRef.current = progressPercent;
-    try {
-      await updateCourseProgress({
-        course_id: numericCourseId,
-        progress_percent: progressPercent,
-        study_seconds_delta: studySecondsDelta,
-        last_position: `scroll:${progressPercent}`
-      });
-    } catch {
-      pendingStudySecondsRef.current += studySecondsDelta;
-    }
-  }, [calculateScrollProgress, course?.joined_by_me, isStudent, numericCourseId]);
-
-  useEffect(() => {
-    if (!isStudent || !course?.joined_by_me) {
-      return;
-    }
-
-    lastTickRef.current = Date.now();
-    maxProgressRef.current = calculateScrollProgress();
-    const handleScroll = () => {
-      maxProgressRef.current = Math.max(maxProgressRef.current, calculateScrollProgress());
-    };
-    const handleBeforeUnload = () => {
-      void flushCourseProgress();
-    };
-    const intervalId = window.setInterval(() => {
-      const now = Date.now();
-      if (document.visibilityState === "visible") {
-        pendingStudySecondsRef.current += Math.min(30, Math.max(0, Math.round((now - lastTickRef.current) / 1000)));
-        maxProgressRef.current = Math.max(maxProgressRef.current, calculateScrollProgress());
-      }
-      lastTickRef.current = now;
-      if (pendingStudySecondsRef.current >= 30) {
-        void flushCourseProgress();
-      }
-    }, 10000);
-
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-      void flushCourseProgress();
-    };
-  }, [calculateScrollProgress, course?.joined_by_me, flushCourseProgress, isStudent]);
+    return () => { loadVersionRef.current += 1; };
+  }, [numericCourseId, currentUser?.id, currentUser?.role]);
 
   async function refreshChaptersAndFiles() {
     const [nextChapters, nextFiles] = await Promise.all([
@@ -334,6 +273,12 @@ export function CourseDetailPage() {
           type="info"
         />
       ) : null}
+
+      {isStudent && course?.joined_by_me ? <div role="status" aria-live="polite" style={{ marginTop: 16 }}>
+        <Tag color={progressState === "retrying" ? "orange" : progressState === "saved" ? "green" : "blue"}>
+          {{ idle: "正在记录学习进度", saving: "正在同步学习进度", saved: "学习进度已同步", retrying: "进度暂未同步，将自动重试" }[progressState]}
+        </Tag>
+      </div> : null}
 
       <Row className="section-row" gutter={[16, 16]}>
         <Col lg={16} xs={24}>

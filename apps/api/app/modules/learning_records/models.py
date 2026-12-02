@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, Text, UniqueConstraint, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -29,3 +29,14 @@ class CourseLearningProgress(Base):
   last_position: Mapped[str] = mapped_column(default="", server_default="")
   created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
   updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class CourseProgressReceipt(Base):
+  """A committed receipt and its progress increment always belong to one transaction."""
+  __tablename__ = "course_progress_receipts"
+
+  user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+  request_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+  course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+  payload_hash: Mapped[str] = mapped_column(String(64))
+  created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

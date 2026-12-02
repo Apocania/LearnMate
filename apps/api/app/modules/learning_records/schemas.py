@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +20,7 @@ class LearningEventResponse(BaseModel):
 
 
 class CourseProgressUpdateRequest(BaseModel):
+  request_id: UUID | None = None
   course_id: int
   progress_percent: int = Field(ge=0, le=100)
   study_seconds_delta: int = Field(default=0, ge=0, le=600)

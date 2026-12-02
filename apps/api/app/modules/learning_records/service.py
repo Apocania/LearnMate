@@ -4,6 +4,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import User
+from app.modules.courses.access import can_view_course
 from app.modules.courses.repository import CourseRepository
 from app.modules.learning_records.models import LearningEvent
 from app.modules.learning_records.repository import LearningRecordRepository
@@ -53,7 +54,7 @@ class LearningRecordService:
     current_user: User,
   ) -> CourseProgressResponse:
     course = self.course_repository.get_course(payload.course_id)
-    if course is None:
+    if not can_view_course(course, current_user):
       raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="课程不存在")
     if current_user.role != "student":
       raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只有学生学习课程时才记录浏览进度")
@@ -65,6 +66,7 @@ class LearningRecordService:
       progress_percent=payload.progress_percent,
       study_seconds_delta=payload.study_seconds_delta,
       last_position=payload.last_position,
+      request_id=str(payload.request_id) if payload.request_id is not None else None,
     )
     return CourseProgressResponse.model_validate(progress)
 

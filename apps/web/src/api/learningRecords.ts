@@ -1,6 +1,7 @@
 import { request } from "./client";
 
 export type CourseProgressUpdate = {
+  request_id?: string;
   course_id: number;
   progress_percent: number;
   study_seconds_delta: number;
@@ -18,9 +19,14 @@ export type CourseProgress = {
   updated_at: string;
 };
 
-export function updateCourseProgress(payload: CourseProgressUpdate) {
-  return request<CourseProgress>("/learning-records/course-progress", {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
+export async function updateCourseProgress(payload: CourseProgressUpdate) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    return await request<CourseProgress>("/learning-records/course-progress", {
+      method: "POST", body: JSON.stringify(payload), keepalive: true, signal: controller.signal
+    });
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }

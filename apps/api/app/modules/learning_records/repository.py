@@ -1,7 +1,13 @@
-from sqlalchemy import func, select
+import hashlib
+import json
+
+from fastapi import HTTPException
+from sqlalchemy import case, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.modules.learning_records.models import CourseLearningProgress, LearningEvent
+from app.modules.learning_records.models import CourseLearningProgress, CourseProgressReceipt, LearningEvent
 
 
 class LearningRecordRepository:
@@ -15,10 +21,21 @@ class LearningRecordRepository:
     course_id: int | None = None,
     event_payload: str = "{}",
   ) -> LearningEvent:
-    event = LearningEvent(user_id=user_id, course_id=course_id, event_type=event_type, event_payload=event_payload)
-    self.db.add(event)
+    event = self.add_event(user_id, event_type, course_id, event_payload)
     self.db.commit()
     self.db.refresh(event)
+    return event
+
+  def add_event(
+    self,
+    user_id: int,
+    event_type: str,
+    course_id: int | None = None,
+    event_payload: str = "{}",
+  ) -> LearningEvent:
+    event = LearningEvent(user_id=user_id, course_id=course_id, event_type=event_type, event_payload=event_payload)
+    self.db.add(event)
+    self.db.flush()
     return event
 
   def list_events(self, user_id: int, limit: int = 30) -> list[LearningEvent]:
@@ -52,22 +69,50 @@ class LearningRecordRepository:
     progress_percent: int,
     study_seconds_delta: int,
     last_position: str,
+    request_id: str | None = None,
   ) -> CourseLearningProgress:
-    progress = self.get_course_progress(user_id, course_id)
-    if progress is None:
-      progress = CourseLearningProgress(
-        user_id=user_id,
-        course_id=course_id,
-        progress_percent=progress_percent,
-        study_seconds=study_seconds_delta,
-        last_position=last_position,
-      )
-      self.db.add(progress)
-    else:
-      progress.progress_percent = max(progress.progress_percent, progress_percent)
-      progress.study_seconds += study_seconds_delta
-      progress.last_position = last_position or progress.last_position
-      self.db.add(progress)
-    self.db.commit()
-    self.db.refresh(progress)
-    return progress
+    dialect = self.db.get_bind().dialect.name
+    if dialect not in {"postgresql", "sqlite"}:
+      raise RuntimeError("Learning progress requires PostgreSQL or SQLite")
+    insert = pg_insert if dialect == "postgresql" else sqlite_insert
+    try:
+      if request_id is not None:
+        fingerprint = hashlib.sha256(json.dumps([course_id, progress_percent, study_seconds_delta, last_position],
+          separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+        receipt = insert(CourseProgressReceipt).values(user_id=user_id, request_id=request_id,
+          course_id=course_id, payload_hash=fingerprint).on_conflict_do_nothing(
+            index_elements=[CourseProgressReceipt.user_id, CourseProgressReceipt.request_id]
+          ).returning(CourseProgressReceipt.request_id)
+        inserted = self.db.execute(receipt).scalar_one_or_none()
+        if inserted is None:
+          original_hash = self.db.scalar(select(CourseProgressReceipt.payload_hash).where(
+            CourseProgressReceipt.user_id == user_id, CourseProgressReceipt.request_id == request_id))
+          if original_hash != fingerprint:
+            raise HTTPException(status_code=409, detail="同一上报编号不能用于不同的学习进度")
+          progress = self.db.scalar(select(CourseLearningProgress).where(
+            CourseLearningProgress.user_id == user_id, CourseLearningProgress.course_id == course_id
+          ).execution_options(populate_existing=True))
+          if progress is None:
+            raise HTTPException(status_code=409, detail="学习进度状态不一致，请刷新后重试")
+          self.db.commit()
+          return progress
+
+      table = CourseLearningProgress
+      statement = insert(table).values(user_id=user_id, course_id=course_id,
+        progress_percent=progress_percent, study_seconds=study_seconds_delta, last_position=last_position)
+      incoming = statement.excluded
+      statement = statement.on_conflict_do_update(index_elements=[table.user_id, table.course_id], set_={
+        "study_seconds": table.study_seconds + incoming.study_seconds,
+        "progress_percent": case((incoming.progress_percent > table.progress_percent, incoming.progress_percent),
+          else_=table.progress_percent),
+        "last_position": case(((incoming.progress_percent >= table.progress_percent) & (incoming.last_position != ""),
+          incoming.last_position), else_=table.last_position),
+        "updated_at": func.now(),
+      }).returning(table)
+      progress = self.db.scalars(statement.execution_options(populate_existing=True)).one()
+      self.db.commit()
+      self.db.refresh(progress)
+      return progress
+    except Exception:
+      self.db.rollback()
+      raise
