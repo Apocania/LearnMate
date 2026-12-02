@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -8,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
   app_name: str = "LearnMate API"
   app_version: str = "0.1.0"
-  app_env: str = "development"
+  app_env: Literal["development", "test", "staging", "production"] = "development"
 
   database_url: str = "postgresql+psycopg://learnmate:learnmate@localhost:5432/learnmate"
   redis_url: str = "redis://localhost:6379/0"

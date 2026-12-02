@@ -55,6 +55,7 @@ def test_forum_attachment_download_reads_object_storage_metadata(monkeypatch) ->
     content="content",
     author_id=2,
     author_name="mentor",
+    status="active",
     attachments=json.dumps(
       [
         {

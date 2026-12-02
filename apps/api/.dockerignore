@@ -1,0 +1,24 @@
+# Runtime secrets and local-only configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Development environments, caches and runtime data
+.venv
+venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.git
+*.log
+storage
+# Keep only the shipped demonstration avatars in the image
+!storage/avatars
+storage/avatars/*
+!storage/avatars/demo-student.svg
+!storage/avatars/demo-mentor.svg
+!storage/avatars/star-reader.svg

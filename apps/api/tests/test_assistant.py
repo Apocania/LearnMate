@@ -1,5 +1,7 @@
 from collections.abc import Iterator
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.database import get_db
@@ -145,7 +147,8 @@ def test_assistant_session_history_is_user_scoped() -> None:
   service = AssistantChatService.__new__(AssistantChatService)
   service.repository = FakeRepository()
 
-  response = service.get_current_session(other, session_id=9)
+  with pytest.raises(HTTPException) as error:
+    service.get_current_session(other, session_id=9)
 
-  assert response.id == 10
-  assert response.messages == []
+  assert error.value.status_code == 404
+  assert service.repository.created_for_user_id == 0
