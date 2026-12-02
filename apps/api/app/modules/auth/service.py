@@ -16,6 +16,8 @@ class AuthService:
     self.repository = AuthRepository(db)
 
   def register(self, username: str, password: str, role: UserRole) -> LoginResponse:
+    if role != "student":
+      raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="伴学师账号请联系管理员开通")
     normalized_username = username.strip().lower()
     if not USERNAME_PATTERN.fullmatch(normalized_username):
       raise HTTPException(

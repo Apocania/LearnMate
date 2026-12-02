@@ -1,15 +1,9 @@
 import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Form, Input, Radio, Segmented, Space, Typography } from "antd";
+import { Alert, Button, Card, Form, Input, Segmented, Space, Typography } from "antd";
 
 import { login, register } from "../api/auth";
-import type { UserRole } from "../shared/types/user";
 import { storeSession } from "../shared/utils/currentUser";
-
-const roleOptions: Array<{ label: string; value: UserRole }> = [
-  { label: "学生", value: "student" },
-  { label: "伴学师", value: "mentor" }
-];
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -17,7 +11,6 @@ export function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [role, setRole] = useState<UserRole>("student");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -36,7 +29,7 @@ export function LoginPage() {
       const response =
         mode === "login"
           ? await login({ username, password })
-          : await register({ username, password, role });
+          : await register({ username, password, role: "student" });
 
       storeSession(response.access_token, response.user);
       navigate("/");
@@ -111,19 +104,9 @@ export function LoginPage() {
                 />
               </Form.Item>
 
-              <Form.Item label="选择身份" required>
-                <Radio.Group
-                  className="role-radio-group"
-                  value={role}
-                  onChange={(event) => setRole(event.target.value)}
-                >
-                  {roleOptions.map((option) => (
-                    <Radio.Button key={option.value} value={option.value}>
-                      {option.label}
-                    </Radio.Button>
-                  ))}
-                </Radio.Group>
-              </Form.Item>
+              <Typography.Paragraph type="secondary">
+                注册将创建学生账号。伴学师账号请联系管理员开通。
+              </Typography.Paragraph>
             </>
           ) : null}
 
